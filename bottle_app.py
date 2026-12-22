@@ -64,6 +64,56 @@ SERVED_BY = (os.getenv('SERVED_BY')
 BaseTemplate.defaults['served_by'] = SERVED_BY
 
 
+# Visitor log: one JSON line per request, same format as the cabin/smoke sites'
+# visitors.jsonl. Behind the Cloudflare tunnel the real client is in CF-Connecting-IP.
+# Static files and map tiles are skipped (dozens per page view). Lives outside the
+# repo and outside ./static so it is never served or committed. Set VISITOR_LOG=""
+# to turn it off.
+import threading as _threading
+import time as _vtime
+VISITOR_LOG = os.getenv('VISITOR_LOG',
+                        os.path.expanduser('~/Library/Logs/chickenbaby/visitors.jsonl'))
+_VLOG_SKIP = ('/static/', '/owmtile/')
+_vlog_lock = _threading.Lock()
+
+
+def _log_visit(environ, status):
+    path = environ.get('PATH_INFO', '/')
+    if path.startswith(_VLOG_SKIP):
+        return
+    if environ.get('QUERY_STRING'):
+        path += '?' + environ['QUERY_STRING']
+    rec = {"t": _vtime.strftime("%Y-%m-%d %H:%M:%S"),
+           "ip": environ.get('HTTP_CF_CONNECTING_IP') or environ.get('REMOTE_ADDR'),
+           "country": environ.get('HTTP_CF_IPCOUNTRY'), "ray": environ.get('HTTP_CF_RAY'),
+           "ua": environ.get('HTTP_USER_AGENT'), "ref": environ.get('HTTP_REFERER'),
+           "host": environ.get('HTTP_HOST'), "path": path, "status": status}
+    try:
+        with _vlog_lock, open(VISITOR_LOG, 'a') as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass  # never let logging break a page
+
+
+def _with_visitor_log(app):
+    """WSGI wrapper (not a bottle hook) so the logged status is the real one:
+    bottle's after_request hook runs before redirects/aborts set the status."""
+    if not VISITOR_LOG:
+        return app
+
+    def wrapped(environ, start_response):
+        def sr(status, headers, exc_info=None):
+            try:
+                _log_visit(environ, int(status.split()[0]))
+            except Exception:
+                pass
+            if exc_info:
+                return start_response(status, headers, exc_info)
+            return start_response(status, headers)
+        return app(environ, sr)
+    return wrapped
+
+
 @hook('after_request')
 def add_served_by_header():
     response.set_header('X-Served-By', SERVED_BY)
@@ -195,8 +245,8 @@ def privacy():
 <h1>Privacy</h1>
 <p><b>This website.</b> chickenbaby.org shows mountain weather and public webcams. It has no accounts and
 sets no tracking cookies. If you choose "nearest location", your device's position is used in your browser
-only and is not sent to or stored by this site. Standard web-server logs (IP address, page requested) are kept
-by the hosting provider for operations only.</p>
+only and is not sent to or stored by this site. Standard web-server logs (IP address, approximate country, browser, page requested)
+are kept by the site owner for operations only and are not shared.</p>
 <p><b>home-nest (personal Google sign-in app).</b> "home-nest" is a private, single-household home-automation
 integration operated by the site owner for their own home. It uses Google's Smart Device Management API to read
 and adjust the owner's own Nest thermostat from the owner's home server. It is not offered to the public. Data
@@ -270,7 +320,7 @@ def weather_view(location_key=None):
 
 
 # WSGI application for PythonAnywhere and other WSGI servers
-application = default_app()
+application = _with_visitor_log(default_app())
 
 # Development server (uncomment for local testing)
 # if __name__ == '__main__':
