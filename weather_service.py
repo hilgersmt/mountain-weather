@@ -7,6 +7,8 @@ proper error handling, timeouts, and fallback data.
 
 import requests
 import logging
+import threading
+import time
 from datetime import datetime
 
 # Configure logging
@@ -20,6 +22,10 @@ class WeatherService:
     BASE_URL = 'https://api.openweathermap.org/data/3.0/onecall'
     ICON_BASE_URL = 'https://openweathermap.org/img/wn/'
     TIMEOUT = 10  # seconds
+    # One Call 3.0 bills past 1,000 calls/day: reuse a fetched forecast for
+    # 10 minutes per location so page loads, bots and health checks don't
+    # each trigger a paid call. Only successful fetches are cached.
+    CACHE_TTL = 600  # seconds
 
     def __init__(self, api_key):
         """
@@ -29,6 +35,8 @@ class WeatherService:
             api_key: OpenWeatherMap API key
         """
         self.api_key = api_key
+        self._cache = {}  # (lat, lon) -> (fetched_at, parsed data)
+        self._cache_lock = threading.Lock()
 
     def get_weather(self, lat, lon):
         """
@@ -61,6 +69,11 @@ class WeatherService:
                 ]
             }
         """
+        key = (round(float(lat), 4), round(float(lon), 4))
+        with self._cache_lock:
+            hit = self._cache.get(key)
+        if hit and time.time() - hit[0] < self.CACHE_TTL:
+            return hit[1]
         try:
             # Build API request
             params = {
@@ -83,7 +96,10 @@ class WeatherService:
 
             # Parse response
             data = response.json()
-            return self._parse_weather_data(data)
+            parsed = self._parse_weather_data(data)
+            with self._cache_lock:
+                self._cache[key] = (time.time(), parsed)
+            return parsed
 
         except requests.exceptions.Timeout:
             logger.error(f"Timeout fetching weather data for lat={lat}, lon={lon}")

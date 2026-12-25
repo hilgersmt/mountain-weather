@@ -320,7 +320,19 @@ def weather_view(location_key=None):
 
 
 # WSGI application for PythonAnywhere and other WSGI servers
-application = _with_visitor_log(default_app())
+def _with_noindex(app):
+    """Ask search engines not to index or follow any response (link-only site, 2026-12-25)."""
+    def wrapped(environ, start_response):
+        def sr(status, headers, exc_info=None):
+            headers = list(headers) + [('X-Robots-Tag', 'noindex, nofollow, noarchive')]
+            if exc_info:
+                return start_response(status, headers, exc_info)
+            return start_response(status, headers)
+        return app(environ, sr)
+    return wrapped
+
+
+application = _with_noindex(_with_visitor_log(default_app()))
 
 # Development server (uncomment for local testing)
 # if __name__ == '__main__':
